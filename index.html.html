@@ -1,0 +1,1694 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Simulador de Matchmaking M/G/c/K — Queue Bloat, Drop-Tail y QoS</title>
+<style>
+  :root {
+    --bg: #07111a;
+    --bg-grad: radial-gradient(circle at top right, #0c2e33 0%, #07111a 48%);
+    --panel: #0d1924;
+    --panel-2: #11202e;
+    --border: #1e3346;
+    --text: #e6f0f7;
+    --muted: #8ea6ba;
+    --accent: #10b981;
+    --accent-dim: rgba(16, 185, 129, 0.16);
+    --blue: #3b82f6;
+    --orange: #f59e0b;
+    --green: #22c55e;
+    --red: #ef4444;
+    --cyan: #06b6d4;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    background: var(--bg);
+    background-image: var(--bg-grad);
+    color: var(--text);
+    min-height: 100vh;
+    line-height: 1.45;
+  }
+  header {
+    background: linear-gradient(90deg, #091722 0%, #0b262c 60%, #0d3a36 100%);
+    border-bottom: 1px solid var(--border);
+    padding: 14px 24px 0 24px;
+    position: sticky;
+    top: 0;
+    z-index: 30;
+  }
+  .top-title {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+  .top-title h1 {
+    font-size: 16px;
+    font-weight: 700;
+    letter-spacing: 0.2px;
+    color: #f1f7fb;
+  }
+  .top-title span {
+    font-size: 12px;
+    color: var(--accent);
+    background: var(--accent-dim);
+    border: 1px solid rgba(16, 185, 129, 0.35);
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-weight: 600;
+  }
+  .tabs {
+    display: flex;
+    gap: 4px;
+    flex-wrap: wrap;
+  }
+  .tab-btn {
+    background: transparent;
+    border: none;
+    color: var(--muted);
+    padding: 10px 16px;
+    font-size: 13.5px;
+    font-weight: 600;
+    cursor: pointer;
+    border-bottom: 2px solid transparent;
+    transition: all 0.15s ease;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+    background: rgba(16, 185, 129, 0.08);
+    border-radius: 6px 6px 0 0;
+  }
+  main {
+    max-width: 1360px;
+    margin: 0 auto;
+    padding: 20px 22px 44px;
+  }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px 18px;
+    margin-bottom: 16px;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.25);
+  }
+  .card h2 { font-size: 16px; margin-bottom: 12px; color: #f8fafc; }
+  .card h3 { font-size: 14px; margin-bottom: 8px; color: #e2e8f0; }
+  .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 14px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+  .grid-kpi { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; margin-bottom: 12px; }
+  .grid-kpi-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-bottom: 16px; }
+  @media (max-width: 1050px) {
+    .grid-3, .grid-2, .grid-kpi, .grid-kpi-3 { grid-template-columns: 1fr; }
+    .live-layout { grid-template-columns: 1fr !important; }
+    .topo-grid { grid-template-columns: 1fr !important; }
+  }
+  .info-box {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-top: 2px solid var(--accent);
+    border-radius: 10px;
+    padding: 13px 15px;
+    font-size: 12.8px;
+    color: #c8d8e6;
+  }
+  .info-box.amber { border-top-color: var(--orange); }
+  .info-box.blue { border-top-color: var(--blue); }
+  .info-box h4 { font-size: 13.5px; color: #fff; margin-bottom: 6px; }
+  .topo-header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .badge {
+    display: inline-block;
+    padding: 4px 10px;
+    border-radius: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    background: #132535;
+    border: 1px solid var(--border);
+    color: #cbd5e1;
+  }
+  .badge.green { background: rgba(16, 185, 129, 0.14); border-color: rgba(16, 185, 129, 0.45); color: #34d399; }
+  .topo-grid {
+    display: grid;
+    grid-template-columns: 1.2fr 1.05fr 1.05fr 0.9fr;
+    gap: 12px;
+    align-items: stretch;
+  }
+  .topo-stage {
+    background: #0a141e;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 8px;
+  }
+  .topo-label {
+    font-size: 10.5px;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    color: var(--muted);
+    text-align: center;
+    font-weight: 700;
+  }
+  .mode-pill {
+    border-radius: 8px;
+    padding: 8px 10px;
+    font-size: 12px;
+    border: 1px solid;
+  }
+  .mode-pill.rapida { background: rgba(59, 130, 246, 0.12); border-color: rgba(59, 130, 246, 0.45); }
+  .mode-pill.ranked { background: rgba(245, 158, 11, 0.12); border-color: rgba(245, 158, 11, 0.45); }
+  .mode-pill.torneo { background: rgba(34, 197, 94, 0.12); border-color: rgba(34, 197, 94, 0.45); }
+  .mode-pill strong { display: block; color: #fff; font-size: 12.5px; }
+  .mode-pill span { color: #b6c8d8; font-size: 11.2px; }
+  .drop-warn {
+    background: rgba(239, 68, 68, 0.14);
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    color: #fca5a5;
+    padding: 6px 8px;
+    border-radius: 6px;
+    font-size: 11.5px;
+    text-align: center;
+    font-weight: 600;
+  }
+  .worker-box {
+    background: rgba(16, 185, 129, 0.14);
+    border: 1px solid rgba(16, 185, 129, 0.5);
+    color: #6ee7b7;
+    padding: 8px;
+    border-radius: 6px;
+    text-align: center;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+  .slots-mini {
+    display: flex;
+    gap: 4px;
+    justify-content: center;
+    flex-wrap: wrap;
+    margin: 4px 0;
+  }
+  .slot-dot {
+    width: 14px;
+    height: 14px;
+    border-radius: 3px;
+    border: 1px solid #35506b;
+    background: #122434;
+  }
+  .scenario-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .sc-btn {
+    background: #122231;
+    border: 1px solid var(--border);
+    color: #dbe8f3;
+    padding: 7px 12px;
+    border-radius: 8px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+    transition: all 0.15s;
+  }
+  .sc-btn:hover { border-color: var(--accent); color: #fff; }
+  .sc-btn.active {
+    background: var(--accent);
+    color: #04130e;
+    border-color: var(--accent);
+  }
+  .sc-desc {
+    background: #0a141e;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 9px 12px;
+    font-size: 12.5px;
+    color: #b7c9d8;
+    margin-bottom: 14px;
+  }
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 10px;
+    margin-bottom: 14px;
+  }
+  @media (max-width: 1050px) { .form-grid { grid-template-columns: repeat(2, 1fr); } }
+  .field label {
+    display: block;
+    font-size: 11.5px;
+    color: var(--muted);
+    margin-bottom: 4px;
+    font-weight: 600;
+  }
+  .field input, .field select {
+    width: 100%;
+    background: #08121b;
+    border: 1px solid #263f56;
+    color: #f1f5f9;
+    padding: 7px 9px;
+    border-radius: 7px;
+    font-size: 13px;
+  }
+  .btn-primary {
+    background: var(--accent);
+    color: #04130e;
+    border: none;
+    padding: 9px 18px;
+    border-radius: 8px;
+    font-size: 13.5px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .btn-primary:hover { filter: brightness(1.08); }
+  .btn-secondary {
+    background: #132535;
+    color: #e2e8f0;
+    border: 1px solid #2b455e;
+    padding: 7px 13px;
+    border-radius: 7px;
+    font-size: 12.5px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn-secondary:hover { border-color: var(--accent); }
+  .kpi-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--accent);
+    border-radius: 10px;
+    padding: 12px 14px;
+  }
+  .kpi-card.blue { border-left-color: var(--blue); }
+  .kpi-card.amber { border-left-color: var(--orange); }
+  .kpi-card.red { border-left-color: var(--red); }
+  .kpi-val { font-size: 23px; font-weight: 800; color: #fff; }
+  .kpi-lbl { font-size: 12px; color: #cbd5e1; margin-top: 2px; font-weight: 600; }
+  .kpi-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .live-layout {
+    display: grid;
+    grid-template-columns: 2.3fr 1fr;
+    gap: 14px;
+    align-items: start;
+  }
+  .controls-bar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+  }
+  .controls-bar input[type="range"] { flex: 1; min-width: 160px; accent-color: var(--accent); }
+  .clock-readout { font-family: monospace; font-size: 15px; font-weight: 700; color: var(--accent); min-width: 82px; }
+  .legend-row {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-size: 11.8px;
+    color: #cbd5e1;
+    margin-bottom: 10px;
+  }
+  .legend-item { display: flex; align-items: center; gap: 6px; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; display: inline-block; }
+  canvas {
+    width: 100%;
+    display: block;
+    background: #08121b;
+    border: 1px solid #1a2d3f;
+    border-radius: 8px;
+  }
+  .slot-chip {
+    background: #122333;
+    border: 1px solid #264057;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 11.5px;
+    display: inline-block;
+    margin: 3px 4px 3px 0;
+  }
+  .sla-bar-wrap { margin-bottom: 10px; }
+  .sla-bar-top { display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 3px; }
+  .sla-track { background: #142535; height: 8px; border-radius: 99px; overflow: hidden; }
+  .sla-fill { height: 100%; border-radius: 99px; transition: width 0.1s; }
+  table { width: 100%; border-collapse: collapse; font-size: 12.4px; }
+  th, td { padding: 8px 9px; border-bottom: 1px solid #1b2f42; text-align: right; }
+  th { color: #9ab2c6; font-weight: 700; background: #0a141e; }
+  th:first-child, td:first-child { text-align: left; }
+  tr:hover td { background: rgba(255,255,255,0.02); }
+  .ci-sub { display: block; font-size: 10.6px; color: #7f97ab; font-weight: 400; }
+  .tooltip {
+    position: fixed;
+    background: rgba(7, 17, 26, 0.96);
+    border: 1px solid var(--accent);
+    color: #f1f5f9;
+    padding: 8px 10px;
+    border-radius: 7px;
+    font-size: 11.8px;
+    pointer-events: none;
+    display: none;
+    z-index: 99;
+    box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+  }
+  details summary {
+    cursor: pointer;
+    color: var(--accent);
+    font-size: 12.5px;
+    font-weight: 600;
+    margin-bottom: 10px;
+  }
+  .flex-between { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px; margin-bottom: 10px; }
+  .muted { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+<header>
+  <div class="top-title">
+    <h1>Simulador de Cola de Matchmaking en Videojuegos: Drop-Tail, Queue Bloat y QoS (M/G/c/K)</h1>
+    <span>Modelos y Simulación · DES Interactivo</span>
+  </div>
+  <nav class="tabs">
+    <button class="tab-btn active" data-tab="contexto">Contexto del modelo</button>
+    <button class="tab-btn" data-tab="vivo">Simulador en vivo</button>
+    <button class="tab-btn" data-tab="resultados">Resultados</button>
+    <button class="tab-btn" data-tab="comparacion">Historial y comparación (N=30)</button>
+  </nav>
+</header>
+
+<main>
+  <!-- ==================== TAB 1: CONTEXTO ==================== -->
+  <section id="tab-contexto" class="tab-panel active">
+    <div class="card">
+      <h2>Contexto del modelo y propósito de la simulación</h2>
+      <div class="grid-3">
+        <div class="info-box">
+          <h4>1. Qué simula</h4>
+          La gestión de solicitudes de partida (tickets/lobbies) en un clúster de matchmaking mediante <b>Simulación de Eventos Discretos (DES)</b> de un sistema de colas <b>M/G/c/K</b>, donde <b>c</b> workers procesan emparejamientos almacenados en un pool finito de capacidad <b>K</b> bajo disciplina FIFO o Prioridad QoS (Fast-Track).
+        </div>
+        <div class="info-box amber">
+          <h4>2. El problema de congestión y Queue Bloat</h4>
+          Ante picos de jugadores (λ alto), los nodos de matchmaking se saturan (ρ cercano a 1). Si <b>K</b> es pequeño aumentan los rechazos por <b>Drop-Tail</b> ("Cola llena"); si <b>K</b> es muy grande se dispara la longitud en cola (<b>Lq</b>) y la espera (<b>Wq</b>), violando el <b>SLA</b> de Partida Rápida.
+        </div>
+        <div class="info-box blue">
+          <h4>3. Fundamento estocástico</h4>
+          Las llegadas siguen un <b>Proceso de Poisson</b> (tiempos entre arribos exponenciales con tasa λ); la complejidad de emparejamiento es <b>Log-Normal</b> (media y CV por modo); el ping/anti-cheat check es <b>Uniforme(0.05; 0.15 s)</b>; y los fallos de Ready Check / Dodge siguen <b>Bernoulli</b> con hasta 2 reintentos.
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="topo-header">
+        <span id="badge-kendall" class="badge green">Sistema de colas M/G/1/10 (FIFO)</span>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <span id="badge-lam" class="badge">λ = 21.6 tkt/min (0.36/s)</span>
+          <span id="badge-mu" class="badge">μ ≈ 24.8 tkt/min (0.41/s)</span>
+          <span id="badge-c" class="badge">c = 1 worker</span>
+          <span id="badge-k" class="badge">K = 10 pool</span>
+        </div>
+      </div>
+
+      <div class="topo-grid">
+        <div class="topo-stage">
+          <div class="topo-label">Origen y Modos (Poisson λ)</div>
+          <div class="mode-pill rapida">
+            <strong>Partida Rápida (Crítica)</strong>
+            <span>50% del flujo · Media 200 WU (CV 0.30) · SLA ≤ 10 s</span>
+          </div>
+          <div class="mode-pill ranked">
+            <strong>Ranked Competitivo (Normal)</strong>
+            <span>30% del flujo · Media 600 WU (CV 0.40) · SLA ≤ 25 s</span>
+          </div>
+          <div class="mode-pill torneo">
+            <strong>Torneo / Premade 5v5 (Baja)</strong>
+            <span>20% del flujo · Media 1500 WU (CV 0.50) · SLA ≤ 50 s</span>
+          </div>
+        </div>
+
+        <div class="topo-stage">
+          <div class="topo-label">Pool de Espera (Drop-Tail)</div>
+          <div style="text-align:center; font-weight:700; font-size:14px;" id="topo-disc-title">Cola FIFO</div>
+          <div style="text-align:center; font-size:12px; color:var(--muted);" id="topo-k-title">Capacidad K = 10 tickets</div>
+          <div class="slots-mini" id="topo-slots"></div>
+          <div class="drop-warn">Si cola (Lq) == K → Rechazo Drop-Tail</div>
+        </div>
+
+        <div class="topo-stage">
+          <div class="topo-label">Motor Matchmaking (c, μ)</div>
+          <div style="text-align:center; font-weight:700; font-size:13.5px;" id="topo-cap-title">Motor 250 WU/s</div>
+          <div id="topo-workers" style="display:flex; flex-direction:column; gap:6px;">
+            <div class="worker-box">Worker Matchmaker 1</div>
+          </div>
+          <div style="text-align:center; font-size:11.5px; color:#fca5a5;" id="topo-dodge-title">Dodge / Ready-Check fail: 2% → reintento (máx. 2)</div>
+        </div>
+
+        <div class="topo-stage">
+          <div class="topo-label">Destino</div>
+          <div style="text-align:center; font-weight:700; font-size:14px; color:#fff;">Partida Iniciada</div>
+          <div style="text-align:center; font-size:12px; color:var(--muted);">
+            Lobby asignado a servidor de juego.<br/>Se registra Wq, W y cumplimiento SLA.
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Escenarios rápidos ("¿Qué pasaría si...?")</h3>
+      <div class="scenario-bar" id="scenario-buttons"></div>
+      <div class="sc-desc" id="scenario-desc"></div>
+
+      <h3>Parámetros del sistema</h3>
+      <div class="form-grid">
+        <div class="field">
+          <label>λ base (tickets/min)</label>
+          <input type="number" id="in-lam" step="0.2" min="1" value="21.6" />
+        </div>
+        <div class="field">
+          <label>Capacidad Pool K (tickets)</label>
+          <input type="number" id="in-k" step="1" min="1" max="100" value="10" />
+        </div>
+        <div class="field">
+          <label>Capacidad Motor (WU/s)</label>
+          <input type="number" id="in-cap" step="10" min="50" value="250" />
+        </div>
+        <div class="field">
+          <label>Workers paralelos (c)</label>
+          <input type="number" id="in-c" step="1" min="1" max="8" value="1" />
+        </div>
+        <div class="field">
+          <label>Disciplina de cola</label>
+          <select id="in-disc">
+            <option value="FIFO">FIFO (Orden de llegada)</option>
+            <option value="PRIORIDAD">Prioridad QoS (Fast-Track)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Tasa de Dodge / Fallo (%)</label>
+          <input type="number" id="in-err" step="0.5" min="0" max="60" value="2" />
+        </div>
+      </div>
+
+      <details>
+        <summary>Parámetros avanzados (horizonte, semilla y clases de modo)</summary>
+        <div class="form-grid" style="grid-template-columns: repeat(4, 1fr);">
+          <div class="field">
+            <label>Horizonte T_sim (s)</label>
+            <input type="number" id="in-tsim" step="500" min="1000" value="10000" />
+          </div>
+          <div class="field">
+            <label>Semilla PRNG (Mulberry32)</label>
+            <input type="number" id="in-seed" step="1" value="42" />
+          </div>
+          <div class="field">
+            <label>Anti-cheat / Ping min (s)</label>
+            <input type="number" id="in-cmin" step="0.01" value="0.05" />
+          </div>
+          <div class="field">
+            <label>Anti-cheat / Ping máx (s)</label>
+            <input type="number" id="in-cmax" step="0.01" value="0.15" />
+          </div>
+        </div>
+      </details>
+
+      <div style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+        <button class="btn-primary" id="btn-run">Ejecutar simulación</button>
+        <span class="muted" id="run-status">Escenario cargado. Presiona «Ejecutar simulación».</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 2: SIMULADOR EN VIVO ==================== -->
+  <section id="tab-vivo" class="tab-panel">
+    <div class="live-layout">
+      <div class="card">
+        <div class="controls-bar">
+          <button class="btn-primary" id="btn-play">▶ Reproducir</button>
+          <span class="clock-readout" id="live-clock">1500.0 s</span>
+          <input type="range" id="live-slider" min="0" max="10000" step="1" value="1500" />
+          <label class="muted">Velocidad
+            <select id="live-speed" style="background:#08121b;color:#fff;border:1px solid #263f56;border-radius:6px;padding:4px 6px;">
+              <option value="5">x5</option>
+              <option value="20" selected>x20</option>
+              <option value="60">x60</option>
+              <option value="150">x150</option>
+            </select>
+          </label>
+          <label class="muted">Ventana
+            <select id="live-window" style="background:#08121b;color:#fff;border:1px solid #263f56;border-radius:6px;padding:4px 6px;">
+              <option value="200">200 s</option>
+              <option value="500" selected>500 s</option>
+              <option value="1000">1000 s</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="legend-row">
+          <span class="legend-item"><span class="swatch" style="background:#3b82f6"></span> Partida Rápida (Crítica)</span>
+          <span class="legend-item"><span class="swatch" style="background:#f59e0b"></span> Ranked (Normal)</span>
+          <span class="legend-item"><span class="swatch" style="background:#22c55e"></span> Torneo 5v5 (Baja)</span>
+          <span class="legend-item"><span class="swatch" style="background:#ef4444"></span> Ready-Check Dodge (Error)</span>
+          <span class="legend-item"><span class="swatch" style="background:#ef4444;border-radius:50%"></span> Rechazo Drop-Tail</span>
+        </div>
+
+        <h3>Ocupación de Nodos de Matchmaking (Diagrama de Gantt)</h3>
+        <canvas id="cv-gantt" height="190"></canvas>
+
+        <h3 style="margin-top:16px;">Tickets en cola Lq en Pool de Espera</h3>
+        <canvas id="cv-live-lq" height="175"></canvas>
+        <div class="muted" style="margin-top:8px;">Pasa el cursor sobre un bloque del Gantt para inspeccionar el ticket (Wq, servicio, carga WU). Haz clic en el Gantt para mover el reloj.</div>
+      </div>
+
+      <div class="card">
+        <h3 id="inspector-title">Estado del sistema a los 1500.0 s</h3>
+        <div style="margin:12px 0;">
+          <div class="muted" id="insp-workers-lbl" style="margin-bottom:5px;">En emparejamiento (0/1 workers c)</div>
+          <div id="insp-workers"></div>
+        </div>
+        <div style="margin:12px 0;">
+          <div class="muted" id="insp-queue-lbl" style="margin-bottom:5px;">En cola Lq del Pool (0 / 10)</div>
+          <div id="insp-queue"></div>
+        </div>
+        <div style="margin:10px 0; font-size:12.5px; color:#fca5a5; font-weight:600;" id="insp-drops">
+          Rechazos Drop-Tail acumulados: 0
+        </div>
+        <hr style="border:none;border-top:1px solid var(--border);margin:12px 0;" />
+        <h3>Salud de SLA por modo (W medio / SLA)</h3>
+        <div id="insp-sla-bars" style="margin-top:10px;"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 3: RESULTADOS ==================== -->
+  <section id="tab-resultados" class="tab-panel">
+    <div class="grid-kpi" id="kpi-row-1"></div>
+    <div class="grid-kpi-3" id="kpi-row-2"></div>
+
+    <div class="card">
+      <h3>Evolución temporal de tickets en Pool de Espera Lq(t) frente a la capacidad K</h3>
+      <canvas id="cv-res-lq" height="210"></canvas>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Distribución del tiempo de espera Wq (s)</h3>
+        <canvas id="cv-res-hist" height="220"></canvas>
+      </div>
+      <div class="card">
+        <h3>Tiempo en el sistema W (Partida Rápida) vs. Objetivo SLA</h3>
+        <canvas id="cv-res-sla" height="220"></canvas>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="flex-between">
+        <div>
+          <h3>Desglose por modo de juego</h3>
+          <span class="muted" id="res-meta"></span>
+        </div>
+        <button class="btn-secondary" id="btn-csv-tickets">Descargar CSV de tickets</button>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Modo</th><th>Mix %</th><th>Llegadas</th><th>Completados</th><th>Descartados</th>
+              <th>Dentro de SLA</th><th>SLA (s)</th><th>Wq medio (s)</th><th>W medio (s)</th><th>W p95 (s)</th><th>W máx. (s)</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-breakdown"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== TAB 4: COMPARACIÓN N=30 ==================== -->
+  <section id="tab-comparacion" class="tab-panel">
+    <div class="card">
+      <div class="flex-between">
+        <div>
+          <h3>Historial de corridas ejecutadas</h3>
+          <span class="muted">Registro acumulado de simulaciones ejecutadas desde la pestaña «Contexto del modelo».</span>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn-secondary" id="btn-csv-hist">Descargar CSV</button>
+          <button class="btn-secondary" id="btn-clear-hist">Borrar historial</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>#</th><th>Escenario</th><th>λ (tkt/min)</th><th>Motor (WU/s)</th><th>c</th><th>K</th>
+              <th>Disciplina</th><th>Semilla</th><th>L</th><th>Lq</th><th>W (s)</th><th>Wq (s)</th><th>ρ</th><th>Drop (%)</th><th>SLA (%)</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-history"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="flex-between">
+        <div>
+          <h3>Comparación de escenarios (N = 30 réplicas)</h3>
+          <span class="muted">Cada escenario se ejecuta N = 30 veces (Semillas 42..71) sobre T_sim = 10,000 s. Media e [IC 95%], t(0.975;29) = 2.045.</span>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="btn-primary" id="btn-run-n30">Recalcular N = 30 réplicas</button>
+          <button class="btn-secondary" id="btn-csv-n30">Descargar comparativa CSV</button>
+        </div>
+      </div>
+      <div style="overflow-x:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th>Escenario</th><th>N</th><th>λ</th><th>K</th><th>Semilla</th>
+              <th>L</th><th>Lq</th><th>W (s)</th><th>Wq Rápida (s)</th><th>ρ</th><th>Drop (%)</th><th>SLA Rápida (%)</th><th>SLA Global (%)</th>
+            </tr>
+          </thead>
+          <tbody id="tbody-n30"></tbody>
+        </table>
+      </div>
+      <div class="muted" style="margin-top:8px;">L, Lq: promedios ponderados en el tiempo sobre [0, T_sim]. W, Wq: promedio por ticket completado. ρ = tiempo ocupado / tiempo disponible de workers.</div>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Partida Rápida dentro del SLA (%)</h3>
+        <div class="muted" style="margin-bottom:8px;">Media e IC 95% sobre N = 30 réplicas. Mientras más alto, mejor.</div>
+        <canvas id="cv-bar-sla" height="270"></canvas>
+      </div>
+      <div class="card">
+        <h3>Tiempo de espera en cola Wq de Partida Rápida (s)</h3>
+        <div class="muted" style="margin-bottom:8px;">Media e IC 95% sobre N = 30 réplicas. Mientras más bajo, mejor.</div>
+        <canvas id="cv-bar-wq" height="270"></canvas>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="tooltip" id="tooltip"></div>
+
+<script>
+// ============================================================================
+// CONFIGURACIÓN DEL MODELO DE MATCHMAKING M/G/c/K
+// ============================================================================
+const T_CRIT_95 = 2.045; // t_(0.975; 29)
+
+const MODES = [
+  { id: 'rapida', nombre: 'Partida Rápida (Crítica)', short: 'Rápida', prob: 0.50, wu: 200, cv: 0.30, sla: 10, prio: 0, color: '#3b82f6' },
+  { id: 'ranked', nombre: 'Ranked Competitivo (Normal)', short: 'Ranked', prob: 0.30, wu: 600, cv: 0.40, sla: 25, prio: 1, color: '#f59e0b' },
+  { id: 'torneo', nombre: 'Torneo / Premade 5v5 (Baja)', short: 'Torneo', prob: 0.20, wu: 1500, cv: 0.50, sla: 50, prio: 2, color: '#22c55e' },
+];
+
+const SCENARIOS = [
+  { id: 0, nombre: 'Base (tráfico nominal)', lam: 21.6, K: 10, cap: 250, c: 1, disc: 'FIFO', err: 2, desc: 'Pool de espera K = 10 tickets, motor base de 250 WU/s (c = 1), λ = 21.6 tkt/min, cola FIFO y 2% de dodge en Ready-Check.' },
+  { id: 1, nombre: 'Pool amplio (K = 30)', lam: 21.6, K: 30, cap: 250, c: 1, disc: 'FIFO', err: 2, desc: 'Se triplica la capacidad del pool a K = 30 manteniendo FIFO para evidenciar la paradoja del Queue Bloat (bajan rechazos, pero se dispara Wq de Partida Rápida).' },
+  { id: 2, nombre: 'Prioridad QoS (Fast-Track)', lam: 21.6, K: 10, cap: 250, c: 1, disc: 'PRIORIDAD', err: 2, desc: 'Mismo hardware base (250 WU/s, K = 10), reemplazando FIFO por prioridad estricta (Partida Rápida → Ranked → Torneo 5v5).' },
+  { id: 3, nombre: 'Motor 2x (500 WU/s, FIFO)', lam: 21.6, K: 10, cap: 500, c: 1, disc: 'FIFO', err: 2, desc: 'Escalado vertical: se duplica la velocidad del motor de emparejamiento a 500 WU/s manteniendo disciplina FIFO.' },
+  { id: 4, nombre: 'Alta tasa de Dodge (15%)', lam: 21.6, K: 10, cap: 250, c: 1, disc: 'FIFO', err: 15, desc: 'Noche de inestabilidad / parches: 15% de probabilidad de fallo en Ready-Check/Dodge, generando reintentos que consumen capacidad del worker.' },
+  { id: 5, nombre: 'Hora pico (32.4 tkt/min)', lam: 32.4, K: 10, cap: 250, c: 1, disc: 'FIFO', err: 2, desc: 'Lanzamiento de temporada (+50% demanda, λ = 32.4 tkt/min) sobre la arquitectura base FIFO con K = 10.' },
+  { id: 6, nombre: 'Pico + Pool K = 30', lam: 32.4, K: 30, cap: 250, c: 1, disc: 'FIFO', err: 2, desc: 'Hora pico combinada con ampliación ingenua del pool a K = 30 en FIFO: demuestra colapso severo por Queue Bloat.' },
+  { id: 7, nombre: 'Pico + Motor 2x + QoS', lam: 32.4, K: 10, cap: 500, c: 1, disc: 'PRIORIDAD', err: 2, desc: 'Arquitectura óptima para hora pico: combina motor de 500 WU/s con priorización QoS Fast-Track.' },
+];
+
+// ============================================================================
+// PRNG MULBERRY32 + DISTRIBUCIONES ESTOCÁSTICAS
+// ============================================================================
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function() {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function logNormalParams(media, cv) {
+  const sigma2 = Math.log(1 + cv * cv);
+  const sigma = Math.sqrt(sigma2);
+  const mu = Math.log(media) - 0.5 * sigma2;
+  return { mu, sigma };
+}
+
+class MinHeap {
+  constructor(cmp) { this.a = []; this.cmp = cmp; }
+  get length() { return this.a.length; }
+  push(x) {
+    this.a.push(x);
+    let i = this.a.length - 1;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (this.cmp(this.a[i], this.a[p]) < 0) {
+        [this.a[i], this.a[p]] = [this.a[p], this.a[i]];
+        i = p;
+      } else break;
+    }
+  }
+  pop() {
+    if (this.a.length === 0) return null;
+    const top = this.a[0];
+    const last = this.a.pop();
+    if (this.a.length > 0) {
+      this.a[0] = last;
+      let i = 0;
+      const n = this.a.length;
+      while (true) {
+        let l = (i << 1) + 1, r = l + 1, best = i;
+        if (l < n && this.cmp(this.a[l], this.a[best]) < 0) best = l;
+        if (r < n && this.cmp(this.a[r], this.a[best]) < 0) best = r;
+        if (best !== i) {
+          [this.a[i], this.a[best]] = [this.a[best], this.a[i]];
+          i = best;
+        } else break;
+      }
+    }
+    return top;
+  }
+}
+
+// ============================================================================
+// MOTOR DE SIMULACIÓN DE EVENTOS DISCRETOS (DES) M/G/c/K
+// ============================================================================
+function runSimulation(cfg, recordTrace = false) {
+  const rng = mulberry32(cfg.seed);
+  const expovariate = (rate) => -Math.log(Math.max(1e-12, 1 - rng())) / rate;
+  const uniform = (a, b) => a + (b - a) * rng();
+  const lognorm = (mu, sigma) => {
+    const u1 = Math.max(1e-12, rng()), u2 = rng();
+    const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+    return Math.exp(mu + sigma * z);
+  };
+
+  const T_SIM = cfg.tsim;
+  const K = cfg.K;
+  const cap = cfg.cap;
+  const c = cfg.c;
+  const disc = cfg.disc;
+  const lam_s = cfg.lam / 60.0;
+  const p_err = cfg.err / 100.0;
+  const cmin = cfg.cmin ?? 0.05;
+  const cmax = cfg.cmax ?? 0.15;
+
+  const lnMap = {};
+  MODES.forEach(m => { lnMap[m.id] = logNormalParams(m.wu, m.cv); });
+
+  const evQ = new MinHeap((x, y) => x.t !== y.t ? x.t - y.t : x.seq - y.seq);
+  const waitQ = new MinHeap((x, y) => x.prio !== y.prio ? x.prio - y.prio : x.qseq - y.qseq);
+
+  let seq = 0, qseq = 0, ticketSeq = 0;
+  const workerBusy = new Array(c).fill(false);
+  let busyCount = 0;
+
+  let lastT = 0, areaBusy = 0, areaQueue = 0, areaSystem = 0;
+  const lqSeries = recordTrace ? [{ t: 0, lq: 0 }] : null;
+  const gantt = recordTrace ? [] : null;
+  const drops = recordTrace ? [] : null;
+  const completedLog = recordTrace ? [] : null;
+  const queueIntervals = recordTrace ? [] : null;
+
+  function updateAreas(now) {
+    const dt = now - lastT;
+    if (dt > 0) {
+      areaBusy += busyCount * dt;
+      areaQueue += waitQ.length * dt;
+      areaSystem += (busyCount + waitQ.length) * dt;
+      lastT = now;
+    }
+  }
+  function pushLq(now) {
+    if (recordTrace) lqSeries.push({ t: now, lq: waitQ.length });
+  }
+
+  const stats = {};
+  MODES.forEach(m => {
+    stats[m.id] = { llegadas: 0, completados: 0, descartados: 0, fallidos: 0, dentro_sla: 0, esperas: [], latencias: [] };
+  });
+  const allW = [], allWq = [];
+  let retries = 0, failedTot = 0;
+
+  function startService(now, tkt) {
+    let ch = 0;
+    for (let i = 0; i < c; i++) { if (!workerBusy[i]) { ch = i; break; } }
+    workerBusy[ch] = true;
+    busyCount++;
+    tkt.espera += (now - tkt.tCola);
+    if (recordTrace && tkt.qStart !== null) {
+      queueIntervals.push({ id: tkt.id, mode: tkt.mode.id, wu: tkt.wu, start: tkt.qStart, end: now });
+      tkt.qStart = null;
+    }
+    const checkS = uniform(cmin, cmax);
+    const durNom = checkS + tkt.wu / cap;
+    const dodge = rng() < p_err;
+    const durReal = dodge ? durNom * uniform(0.20, 1.00) : durNom;
+    tkt.ch = ch;
+    tkt.dodge = dodge;
+    tkt.servDur = durReal;
+    if (recordTrace) {
+      gantt.push({
+        id: tkt.id, ch, mode: tkt.mode.id, wu: tkt.wu,
+        start: now, end: Math.min(T_SIM, now + durReal),
+        wq: tkt.espera, dodge, intento: tkt.intentos
+      });
+    }
+    evQ.push({ t: now + durReal, seq: ++seq, type: 1, tkt });
+  }
+
+  function tryEnter(now, tkt) {
+    if (busyCount < c) {
+      tkt.tCola = now;
+      tkt.qStart = null;
+      startService(now, tkt);
+    } else if (waitQ.length < K) {
+      tkt.tCola = now;
+      tkt.qStart = now;
+      const prio = disc === 'PRIORIDAD' ? tkt.mode.prio : 0;
+      waitQ.push({ prio, qseq: ++qseq, tkt });
+      pushLq(now);
+    } else {
+      const cid = tkt.mode.id;
+      if (tkt.intentos === 0) {
+        stats[cid].descartados++;
+        if (recordTrace) drops.push({ t: now, id: tkt.id, mode: cid });
+      } else {
+        stats[cid].fallidos++;
+        failedTot++;
+      }
+    }
+  }
+
+  evQ.push({ t: expovariate(lam_s), seq: ++seq, type: 0, tkt: null });
+
+  while (evQ.length > 0) {
+    const ev = evQ.pop();
+    if (ev.t > T_SIM) break;
+    const now = ev.t;
+    updateAreas(now);
+
+    if (ev.type === 0) { // Arrival
+      const u = rng();
+      const mode = u < MODES[0].prob ? MODES[0] : (u < MODES[0].prob + MODES[1].prob ? MODES[1] : MODES[2]);
+      stats[mode.id].llegadas++;
+      const { mu, sigma } = lnMap[mode.id];
+      const wu = lognorm(mu, sigma);
+      const tkt = { id: ++ticketSeq, mode, tArr: now, wu, espera: 0, intentos: 0, tCola: now, qStart: null };
+      tryEnter(now, tkt);
+      evQ.push({ t: now + expovariate(lam_s), seq: ++seq, type: 0, tkt: null });
+    } else if (ev.type === 1) { // Departure
+      const tkt = ev.tkt;
+      workerBusy[tkt.ch] = false;
+      busyCount--;
+      const cid = tkt.mode.id;
+      if (!tkt.dodge) {
+        const lat = now - tkt.tArr;
+        const st = stats[cid];
+        st.completados++;
+        st.esperas.push(tkt.espera);
+        st.latencias.push(lat);
+        allW.push(lat);
+        allWq.push(tkt.espera);
+        const ok = lat <= tkt.mode.sla;
+        if (ok) st.dentro_sla++;
+        if (recordTrace) {
+          completedLog.push({ id: tkt.id, mode: cid, tArr: tkt.tArr, tEnd: now, wu: tkt.wu, wq: tkt.espera, w: lat, slaOk: ok, intentos: tkt.intentos });
+        }
+      } else {
+        if (tkt.intentos < 2) {
+          tkt.intentos++;
+          retries++;
+          evQ.push({ t: now + 0.5, seq: ++seq, type: 2, tkt });
+        } else {
+          stats[cid].fallidos++;
+          failedTot++;
+        }
+      }
+      if (waitQ.length > 0 && busyCount < c) {
+        const next = waitQ.pop().tkt;
+        pushLq(now);
+        startService(now, next);
+      }
+    } else if (ev.type === 2) { // Retry
+      tryEnter(now, ev.tkt);
+    }
+  }
+
+  updateAreas(T_SIM);
+  if (recordTrace) {
+    while (waitQ.length > 0) {
+      const rem = waitQ.pop().tkt;
+      if (rem.qStart !== null) {
+        queueIntervals.push({ id: rem.id, mode: rem.mode.id, wu: rem.wu, start: rem.qStart, end: T_SIM });
+      }
+    }
+    lqSeries.push({ t: T_SIM, lq: 0 });
+  }
+
+  const mean = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+  const pct = (arr, p) => {
+    if (!arr.length) return 0;
+    const s = [...arr].sort((a, b) => a - b);
+    return s[Math.min(s.length - 1, Math.floor(p * (s.length - 1)))];
+  };
+
+  const totLl = MODES.reduce((a, m) => a + stats[m.id].llegadas, 0);
+  const totComp = MODES.reduce((a, m) => a + stats[m.id].completados, 0);
+  const totDrop = MODES.reduce((a, m) => a + stats[m.id].descartados, 0);
+  const totSla = MODES.reduce((a, m) => a + stats[m.id].dentro_sla, 0);
+
+  return {
+    cfg: { ...cfg },
+    L: areaSystem / T_SIM,
+    Lq: areaQueue / T_SIM,
+    W: mean(allW),
+    Wp95: pct(allW, 0.95),
+    Wq: mean(allWq),
+    WqMax: allWq.length ? Math.max(...allWq) : 0,
+    WqRapida: mean(stats.rapida.esperas),
+    rho: areaBusy / (c * T_SIM),
+    totLl, totComp, totDrop, retries, failedTot,
+    dropPct: totLl ? (100 * totDrop / totLl) : 0,
+    slaRapidaPct: stats.rapida.llegadas ? (100 * stats.rapida.dentro_sla / stats.rapida.llegadas) : 0,
+    slaGlobalPct: totLl ? (100 * totSla / totLl) : 0,
+    stats, allW, allWq,
+    trace: recordTrace ? { lqSeries, gantt, drops, completedLog, queueIntervals } : null,
+  };
+}
+
+// ============================================================================
+// ESTADO DE LA APLICACIÓN Y UI
+// ============================================================================
+let activeScenarioIdx = 0;
+let lastRun = null;
+let runHistory = [];
+let n30Results = null;
+let liveTime = 1500;
+let livePlaying = false;
+let liveAnimId = null;
+let lastFrameTs = null;
+
+function getCfgFromUI() {
+  return {
+    scenarioName: SCENARIOS[activeScenarioIdx]?.nombre || 'Personalizado',
+    lam: parseFloat(document.getElementById('in-lam').value) || 21.6,
+    K: Math.max(1, parseInt(document.getElementById('in-k').value) || 10),
+    cap: Math.max(50, parseFloat(document.getElementById('in-cap').value) || 250),
+    c: Math.max(1, parseInt(document.getElementById('in-c').value) || 1),
+    disc: document.getElementById('in-disc').value,
+    err: Math.max(0, parseFloat(document.getElementById('in-err').value) || 0),
+    tsim: Math.max(500, parseFloat(document.getElementById('in-tsim').value) || 10000),
+    seed: parseInt(document.getElementById('in-seed').value) || 42,
+    cmin: parseFloat(document.getElementById('in-cmin').value) || 0.05,
+    cmax: parseFloat(document.getElementById('in-cmax').value) || 0.15,
+  };
+}
+
+function updateTopology() {
+  const cfg = getCfgFromUI();
+  const meanWU = MODES.reduce((a, m) => a + m.prob * m.wu, 0);
+  const meanServ = ((cfg.cmin + cfg.cmax) / 2) + (meanWU / cfg.cap);
+  const muMin = (60 / meanServ) * cfg.c;
+
+  document.getElementById('badge-kendall').textContent = `Sistema de colas M/G/${cfg.c}/${cfg.K} (${cfg.disc === 'FIFO' ? 'FIFO' : 'QoS'})`;
+  document.getElementById('badge-lam').textContent = `λ = ${cfg.lam.toFixed(1)} tkt/min`;
+  document.getElementById('badge-mu').textContent = `μ ≈ ${muMin.toFixed(1)} tkt/min`;
+  document.getElementById('badge-c').textContent = `c = ${cfg.c} worker${cfg.c > 1 ? 's' : ''}`;
+  document.getElementById('badge-k').textContent = `K = ${cfg.K} pool`;
+
+  document.getElementById('topo-disc-title').textContent = cfg.disc === 'FIFO' ? 'Cola FIFO' : 'Cola Prioridad QoS';
+  document.getElementById('topo-k-title').textContent = `Capacidad K = ${cfg.K} tickets`;
+  document.getElementById('topo-cap-title').textContent = `Motor ${cfg.cap} WU/s`;
+  document.getElementById('topo-dodge-title').textContent = `Dodge / Ready-Check fail: ${cfg.err}% → reintento (máx. 2)`;
+
+  const slotsEl = document.getElementById('topo-slots');
+  slotsEl.innerHTML = '';
+  const showSlots = Math.min(cfg.K, 15);
+  for (let i = 0; i < showSlots; i++) {
+    const d = document.createElement('div');
+    d.className = 'slot-dot';
+    slotsEl.appendChild(d);
+  }
+  const wEl = document.getElementById('topo-workers');
+  wEl.innerHTML = '';
+  for (let i = 0; i < Math.min(cfg.c, 4); i++) {
+    const d = document.createElement('div');
+    d.className = 'worker-box';
+    d.textContent = `Worker Matchmaker ${i + 1}`;
+    wEl.appendChild(d);
+  }
+}
+
+function loadScenario(idx) {
+  activeScenarioIdx = idx;
+  const sc = SCENARIOS[idx];
+  document.getElementById('in-lam').value = sc.lam;
+  document.getElementById('in-k').value = sc.K;
+  document.getElementById('in-cap').value = sc.cap;
+  document.getElementById('in-c').value = sc.c;
+  document.getElementById('in-disc').value = sc.disc;
+  document.getElementById('in-err').value = sc.err;
+  document.getElementById('scenario-desc').textContent = sc.desc;
+  document.querySelectorAll('.sc-btn').forEach((b, i) => b.classList.toggle('active', i === idx));
+  updateTopology();
+}
+
+function setupCanvas(cv) {
+  const dpr = window.devicePixelRatio || 1;
+  const rect = cv.getBoundingClientRect();
+  const w = Math.max(300, Math.floor(rect.width));
+  const h = parseInt(cv.getAttribute('height')) || 200;
+  cv.width = w * dpr;
+  cv.height = h * dpr;
+  const ctx = cv.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, w, h };
+}
+
+// ============================================================================
+// RENDERIZADO TAB 2: SIMULADOR EN VIVO
+// ============================================================================
+let ganttHitboxes = [];
+
+function renderLive() {
+  if (!lastRun || !lastRun.trace) return;
+  const { cfg, trace } = lastRun;
+  const win = parseFloat(document.getElementById('live-window').value) || 500;
+  const tCenter = liveTime;
+  let tStart = Math.max(0, tCenter - win * 0.65);
+  let tEnd = tStart + win;
+  if (tEnd > cfg.tsim) { tEnd = cfg.tsim; tStart = Math.max(0, tEnd - win); }
+
+  document.getElementById('live-clock').textContent = `${tCenter.toFixed(1)} s`;
+  document.getElementById('live-slider').max = cfg.tsim;
+  document.getElementById('live-slider').value = tCenter;
+
+  // --- 1. GANTT ---
+  const cvG = document.getElementById('cv-gantt');
+  const { ctx: g, w: gw, h: gh } = setupCanvas(cvG);
+  g.clearRect(0, 0, gw, gh);
+  const padL = 62, padR = 16, padT = 14, padB = 26;
+  const plotW = gw - padL - padR;
+  const plotH = gh - padT - padB;
+  const xOf = t => padL + ((t - tStart) / (tEnd - tStart)) * plotW;
+
+  const rowH = Math.min(82, (plotH - (cfg.c - 1) * 10) / cfg.c);
+  ganttHitboxes = [];
+
+  for (let ch = 0; ch < cfg.c; ch++) {
+    const y = padT + ch * (rowH + 10);
+    g.fillStyle = '#0c1824';
+    g.fillRect(padL, y, plotW, rowH);
+    g.strokeStyle = '#1c3246';
+    g.strokeRect(padL, y, plotW, rowH);
+    g.fillStyle = '#8ea6ba';
+    g.font = '11px sans-serif';
+    g.textAlign = 'right';
+    g.fillText(`Worker ${ch + 1}`, padL - 8, y + rowH / 2 + 4);
+  }
+
+  const modeColor = { rapida: '#3b82f6', ranked: '#f59e0b', torneo: '#22c55e' };
+  for (const seg of trace.gantt) {
+    if (seg.end < tStart || seg.start > tEnd) continue;
+    const x1 = Math.max(padL, xOf(seg.start));
+    const x2 = Math.min(padL + plotW, xOf(seg.end));
+    const bw = Math.max(1.5, x2 - x1);
+    const y = padT + seg.ch * (rowH + 10) + 4;
+    const bh = rowH - 8;
+    g.fillStyle = seg.dodge ? '#ef4444' : modeColor[seg.mode];
+    g.fillRect(x1, y, bw, bh);
+    ganttHitboxes.push({ x1, y1: y, x2: x1 + bw, y2: y + bh, seg });
+  }
+
+  // Axis ticks
+  g.fillStyle = '#8ea6ba';
+  g.font = '10.5px sans-serif';
+  g.textAlign = 'center';
+  for (let i = 0; i <= 5; i++) {
+    const tv = tStart + (win * i) / 5;
+    const xv = xOf(tv);
+    g.fillText(`${Math.round(tv)} s`, xv, gh - 8);
+  }
+
+  // Current time cursor
+  const cx = xOf(tCenter);
+  g.strokeStyle = '#34d399';
+  g.lineWidth = 2;
+  g.beginPath(); g.moveTo(cx, padT - 4); g.lineTo(cx, padT + plotH); g.stroke();
+  g.fillStyle = '#34d399';
+  g.beginPath(); g.arc(cx, padT - 4, 4, 0, Math.PI * 2); g.fill();
+  g.lineWidth = 1;
+
+  // --- 2. LIVE Lq(t) ---
+  const cvL = document.getElementById('cv-live-lq');
+  const { ctx: cL, w: lw, h: lh } = setupCanvas(cvL);
+  cL.clearRect(0, 0, lw, lh);
+  const lpL = 44, lpR = 16, lpT = 16, lpB = 24;
+  const lpw = lw - lpL - lpR, lph = lh - lpT - lpB;
+  const maxY = Math.max(cfg.K + 2, 12);
+  const lxOf = t => lpL + ((t - tStart) / (tEnd - tStart)) * lpw;
+  const lyOf = v => lpT + lph - (v / maxY) * lph;
+
+  // Grid & K line
+  cL.strokeStyle = '#17293a';
+  for (let i = 0; i <= 3; i++) {
+    const v = Math.round((maxY * i) / 3);
+    const yv = lyOf(v);
+    cL.beginPath(); cL.moveTo(lpL, yv); cL.lineTo(lpL + lpw, yv); cL.stroke();
+    cL.fillStyle = '#7f97ab'; cL.font = '10.5px sans-serif'; cL.textAlign = 'right';
+    cL.fillText(v, lpL - 6, yv + 3);
+  }
+  const yK = lyOf(cfg.K);
+  cL.save();
+  cL.setLineDash([5, 4]);
+  cL.strokeStyle = '#10b981';
+  cL.beginPath(); cL.moveTo(lpL, yK); cL.lineTo(lpL + lpw, yK); cL.stroke();
+  cL.restore();
+
+  // Series
+  const pts = trace.lqSeries;
+  cL.beginPath();
+  let started = false, prevVal = 0;
+  for (const p of pts) {
+    if (p.t < tStart) { prevVal = p.lq; continue; }
+    if (!started) {
+      cL.moveTo(lpL, lyOf(prevVal));
+      started = true;
+    }
+    if (p.t > tEnd) {
+      cL.lineTo(lpL + lpw, lyOf(prevVal));
+      break;
+    }
+    const px = lxOf(p.t);
+    cL.lineTo(px, lyOf(prevVal));
+    cL.lineTo(px, lyOf(p.lq));
+    prevVal = p.lq;
+  }
+  if (!started) { cL.moveTo(lpL, lyOf(prevVal)); cL.lineTo(lpL + lpw, lyOf(prevVal)); }
+  cL.strokeStyle = '#f97316';
+  cL.lineWidth = 1.6;
+  cL.stroke();
+  cL.lineTo(lpL + lpw, lpT + lph);
+  cL.lineTo(lpL, lpT + lph);
+  cL.closePath();
+  cL.fillStyle = 'rgba(249, 115, 22, 0.18)';
+  cL.fill();
+
+  // Drop markers
+  cL.fillStyle = '#ef4444';
+  for (const d of trace.drops) {
+    if (d.t < tStart || d.t > tEnd) continue;
+    cL.beginPath(); cL.arc(lxOf(d.t), yK, 3.5, 0, Math.PI * 2); cL.fill();
+  }
+  // Cursor
+  const lcx = lxOf(tCenter);
+  cL.strokeStyle = '#e2e8f0';
+  cL.lineWidth = 1.5;
+  cL.beginPath(); cL.moveTo(lcx, lpT); cL.lineTo(lcx, lpT + lph); cL.stroke();
+
+  // --- 3. INSPECTOR DERECHO ---
+  document.getElementById('inspector-title').textContent = `Estado del sistema a los ${tCenter.toFixed(1)} s`;
+  const activeSegs = trace.gantt.filter(s => s.start <= tCenter && tCenter < s.end);
+  document.getElementById('insp-workers-lbl').textContent = `En emparejamiento (${activeSegs.length}/${cfg.c} workers c)`;
+  document.getElementById('insp-workers').innerHTML = activeSegs.length
+    ? activeSegs.map(s => `<span class="slot-chip" style="border-color:${modeColor[s.mode]}">#${s.id} ${s.mode.toUpperCase()} (${Math.round(s.wu)} WU)</span>`).join('')
+    : '<span class="muted">Workers libres (inactivos)</span>';
+
+  const queuedNow = trace.queueIntervals.filter(q => q.start <= tCenter && tCenter < q.end);
+  document.getElementById('insp-queue-lbl').textContent = `En cola Lq del Pool (${queuedNow.length} / ${cfg.K})`;
+  document.getElementById('insp-queue').innerHTML = queuedNow.length
+    ? queuedNow.slice(0, 12).map((q, idx) => `<span class="slot-chip" style="border-left:3px solid ${modeColor[q.mode]}">Slot #${idx + 1}: #${q.id} (${q.mode})</span>`).join('') + (queuedNow.length > 12 ? `<span class="muted"> +${queuedNow.length - 12} más</span>` : '')
+    : '<span class="muted">Pool vacío (Lq = 0)</span>';
+
+  const dropsNow = trace.drops.filter(d => d.t <= tCenter).length;
+  document.getElementById('insp-drops').textContent = `Rechazos Drop-Tail acumulados: ${dropsNow}`;
+
+  const slaDiv = document.getElementById('insp-sla-bars');
+  slaDiv.innerHTML = MODES.map(m => {
+    const done = trace.completedLog.filter(x => x.mode === m.id && x.tEnd <= tCenter);
+    const avgW = done.length ? done.reduce((a, b) => a + b.w, 0) / done.length : 0;
+    const ratio = Math.min(100, (avgW / m.sla) * 100);
+    const over = avgW > m.sla;
+    return `
+      <div class="sla-bar-wrap">
+        <div class="sla-bar-top">
+          <span><span class="swatch" style="background:${m.color};margin-right:5px;"></span>${m.nombre}</span>
+          <strong style="color:${over ? '#f87171' : '#e2e8f0'}">W = ${avgW.toFixed(1)} / ${m.sla} s</strong>
+        </div>
+        <div class="sla-track"><div class="sla-fill" style="width:${ratio}%;background:${over ? '#ef4444' : m.color}"></div></div>
+      </div>
+    `;
+  }).join('');
+}
+
+function tickLive(ts) {
+  if (!livePlaying || !lastRun) return;
+  if (lastFrameTs === null) lastFrameTs = ts;
+  const dtSec = (ts - lastFrameTs) / 1000;
+  lastFrameTs = ts;
+  const speed = parseFloat(document.getElementById('live-speed').value) || 20;
+  liveTime += dtSec * speed;
+  if (liveTime >= lastRun.cfg.tsim) {
+    liveTime = lastRun.cfg.tsim;
+    livePlaying = false;
+    document.getElementById('btn-play').textContent = '▶ Reproducir';
+  }
+  renderLive();
+  if (livePlaying) liveAnimId = requestAnimationFrame(tickLive);
+}
+
+// ============================================================================
+// RENDERIZADO TAB 3: RESULTADOS
+// ============================================================================
+function renderResults() {
+  if (!lastRun) return;
+  const r = lastRun;
+  const cfg = r.cfg;
+
+  document.getElementById('kpi-row-1').innerHTML = `
+    <div class="kpi-card"><div class="kpi-val">L = ${r.L.toFixed(2)}</div><div class="kpi-lbl">Tickets en el sistema</div><div class="kpi-sub">Promedio en [0, T_sim]</div></div>
+    <div class="kpi-card"><div class="kpi-val">Lq = ${r.Lq.toFixed(2)}</div><div class="kpi-lbl">Tickets en cola</div><div class="kpi-sub">Capacidad pool K = ${cfg.K}</div></div>
+    <div class="kpi-card blue"><div class="kpi-val">W = ${r.W.toFixed(2)} s</div><div class="kpi-lbl">Tiempo en el sistema</div><div class="kpi-sub">Percentil p95: ${r.Wp95.toFixed(1)} s</div></div>
+    <div class="kpi-card blue"><div class="kpi-val">Wq = ${r.Wq.toFixed(2)} s</div><div class="kpi-lbl">Tiempo de espera en cola</div><div class="kpi-sub">Máxima Wq: ${r.WqMax.toFixed(1)} s</div></div>
+    <div class="kpi-card"><div class="kpi-val">ρ = ${r.rho.toFixed(2)}</div><div class="kpi-lbl">Utilización promedio</div><div class="kpi-sub">${(r.rho * 100).toFixed(1)}% de workers</div></div>
+    <div class="kpi-card amber"><div class="kpi-val">${r.slaGlobalPct.toFixed(1)}%</div><div class="kpi-lbl">Tickets dentro del SLA</div><div class="kpi-sub">Partida Rápida: ${r.slaRapidaPct.toFixed(1)}%</div></div>
+  `;
+  document.getElementById('kpi-row-2').innerHTML = `
+    <div class="kpi-card"><div class="kpi-val">${r.totComp}</div><div class="kpi-lbl">Partidas emparejadas</div><div class="kpi-sub">De ${r.totLl} tickets llegados</div></div>
+    <div class="kpi-card red"><div class="kpi-val">${r.dropPct.toFixed(2)}%</div><div class="kpi-lbl">Rechazos por Drop-Tail</div><div class="kpi-sub">${r.totDrop} tickets descartados</div></div>
+    <div class="kpi-card amber"><div class="kpi-val">${r.retries + r.failedTot}</div><div class="kpi-lbl">Incidencias Ready-Check</div><div class="kpi-sub">${r.retries} reintentos · ${r.failedTot} fallidos</div></div>
+  `;
+
+  // --- Full Lq(t) ---
+  const cvLq = document.getElementById('cv-res-lq');
+  const { ctx: c1, w: w1, h: h1 } = setupCanvas(cvLq);
+  c1.clearRect(0, 0, w1, h1);
+  const pL = 42, pR = 16, pT = 18, pB = 26;
+  const pw = w1 - pL - pR, ph = h1 - pT - pB;
+  const maxY = Math.max(cfg.K + 2, 12);
+  const x1 = t => pL + (t / cfg.tsim) * pw;
+  const y1 = v => pT + ph - (v / maxY) * ph;
+
+  c1.strokeStyle = '#17293a';
+  for (let i = 0; i <= 3; i++) {
+    const v = Math.round((maxY * i) / 3);
+    c1.beginPath(); c1.moveTo(pL, y1(v)); c1.lineTo(pL + pw, y1(v)); c1.stroke();
+    c1.fillStyle = '#7f97ab'; c1.font = '10.5px sans-serif'; c1.textAlign = 'right';
+    c1.fillText(v, pL - 6, y1(v) + 3);
+  }
+  c1.save(); c1.setLineDash([5, 4]); c1.strokeStyle = '#10b981';
+  c1.beginPath(); c1.moveTo(pL, y1(cfg.K)); c1.lineTo(pL + pw, y1(cfg.K)); c1.stroke();
+  c1.restore();
+  c1.fillStyle = '#34d399'; c1.font = '11px sans-serif'; c1.textAlign = 'left';
+  c1.fillText(`Capacidad K = ${cfg.K}`, pL + 6, y1(cfg.K) - 5);
+
+  const pts = r.trace.lqSeries;
+  const step = Math.max(1, Math.floor(pts.length / 1800));
+  c1.beginPath();
+  c1.moveTo(x1(0), y1(0));
+  for (let i = 0; i < pts.length; i += step) c1.lineTo(x1(pts[i].t), y1(pts[i].lq));
+  c1.strokeStyle = '#f97316'; c1.lineWidth = 1.2; c1.stroke();
+
+  c1.fillStyle = '#7f97ab'; c1.textAlign = 'center';
+  for (let i = 0; i <= 10; i++) {
+    const tv = (cfg.tsim * i) / 10;
+    c1.fillText(`${Math.round(tv)}s`, x1(tv), h1 - 8);
+  }
+
+  // --- Histogram Wq ---
+  const cvH = document.getElementById('cv-res-hist');
+  const { ctx: c2, w: w2, h: h2 } = setupCanvas(cvH);
+  c2.clearRect(0, 0, w2, h2);
+  const bins = 12;
+  const maxWq = Math.max(5, r.WqMax);
+  const counts = new Array(bins).fill(0);
+  r.allWq.forEach(v => {
+    const bi = Math.min(bins - 1, Math.floor((v / maxWq) * bins));
+    counts[bi]++;
+  });
+  const maxC = Math.max(1, ...counts);
+  const hpL = 44, hpR = 14, hpT = 18, hpB = 34;
+  const hpw = w2 - hpL - hpR, hph = h2 - hpT - hpB;
+  const bw = hpw / bins;
+  for (let i = 0; i <= 4; i++) {
+    const v = Math.round((maxC * i) / 4);
+    const yv = hpT + hph - (v / maxC) * hph;
+    c2.strokeStyle = '#17293a'; c2.beginPath(); c2.moveTo(hpL, yv); c2.lineTo(hpL + hpw, yv); c2.stroke();
+    c2.fillStyle = '#7f97ab'; c2.font = '10px sans-serif'; c2.textAlign = 'right';
+    c2.fillText(v, hpL - 6, yv + 3);
+  }
+  counts.forEach((cnt, i) => {
+    const bh = (cnt / maxC) * hph;
+    c2.fillStyle = '#10b981';
+    c2.fillRect(hpL + i * bw + 3, hpT + hph - bh, Math.max(4, bw - 6), bh);
+    c2.fillStyle = '#8ea6ba'; c2.font = '9.5px sans-serif'; c2.textAlign = 'center';
+    const hi = ((i + 1) * maxWq) / bins;
+    c2.fillText(hi.toFixed(1), hpL + i * bw + bw / 2, h2 - 14);
+  });
+
+  // --- Quick Play W vs SLA ---
+  const cvS = document.getElementById('cv-res-sla');
+  const { ctx: c3, w: w3, h: h3 } = setupCanvas(cvS);
+  c3.clearRect(0, 0, w3, h3);
+  const qp = r.trace.completedLog.filter(x => x.mode === 'rapida');
+  const maxW = Math.max(20, ...qp.map(x => x.w));
+  const spL = 42, spR = 14, spT = 18, spB = 26;
+  const spw = w3 - spL - spR, sph = h3 - spT - spB;
+  const sx = t => spL + (t / cfg.tsim) * spw;
+  const sy = v => spT + sph - (v / maxW) * sph;
+
+  for (let i = 0; i <= 4; i++) {
+    const v = (maxW * i) / 4;
+    c3.strokeStyle = '#17293a'; c3.beginPath(); c3.moveTo(spL, sy(v)); c3.lineTo(spL + spw, sy(v)); c3.stroke();
+    c3.fillStyle = '#7f97ab'; c3.font = '10px sans-serif'; c3.textAlign = 'right';
+    c3.fillText(`${Math.round(v)}s`, spL - 5, sy(v) + 3);
+  }
+  c3.beginPath();
+  const qStep = Math.max(1, Math.floor(qp.length / 900));
+  for (let i = 0; i < qp.length; i += qStep) {
+    const px = sx(qp[i].tEnd), py = sy(qp[i].w);
+    if (i === 0) c3.moveTo(px, py); else c3.lineTo(px, py);
+  }
+  c3.strokeStyle = '#3b82f6'; c3.lineWidth = 1.1; c3.stroke();
+
+  c3.save(); c3.setLineDash([4, 4]); c3.strokeStyle = '#ef4444'; c3.lineWidth = 1.4;
+  c3.beginPath(); c3.moveTo(spL, sy(10)); c3.lineTo(spL + spw, sy(10)); c3.stroke();
+  c3.restore();
+  c3.fillStyle = '#fca5a5'; c3.font = '10.5px sans-serif'; c3.textAlign = 'left';
+  c3.fillText('Objetivo SLA Rápida (10 s)', spL + 6, sy(10) - 5);
+
+  // --- Breakdown table ---
+  document.getElementById('res-meta').textContent = `Una réplica, semilla ${cfg.seed}, T_sim = ${cfg.tsim.toLocaleString()} s, pool K = ${cfg.K}, cola ${cfg.disc}.`;
+  const mean = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+  const pct = (arr, p) => { if (!arr.length) return 0; const s = [...arr].sort((a, b) => a - b); return s[Math.min(s.length - 1, Math.floor(p * (s.length - 1)))]; };
+  document.getElementById('tbody-breakdown').innerHTML = MODES.map(m => {
+    const st = r.stats[m.id];
+    const slaPct = st.llegadas ? (100 * st.dentro_sla / st.llegadas) : 0;
+    const wMax = st.latencias.length ? Math.max(...st.latencias) : 0;
+    return `
+      <tr>
+        <td><span class="swatch" style="background:${m.color};margin-right:7px;"></span><strong>${m.nombre}</strong></td>
+        <td>${Math.round(m.prob * 100)}%</td>
+        <td>${st.llegadas}</td>
+        <td>${st.completados}</td>
+        <td>${st.descartados}</td>
+        <td><strong>${slaPct.toFixed(1)}%</strong></td>
+        <td>${m.sla}</td>
+        <td>${mean(st.esperas).toFixed(2)}</td>
+        <td>${mean(st.latencias).toFixed(2)}</td>
+        <td>${pct(st.latencias, 0.95).toFixed(2)}</td>
+        <td>${wMax.toFixed(2)}</td>
+      </tr>
+    `;
+  }).join('');
+}
+
+// ============================================================================
+// RENDERIZADO TAB 4: HISTORIAL Y COMPARACIÓN N=30
+// ============================================================================
+function renderHistory() {
+  document.getElementById('tbody-history').innerHTML = runHistory.map((h, i) => `
+    <tr>
+      <td>${i + 1}</td>
+      <td><strong>${h.cfg.scenarioName}</strong></td>
+      <td>${h.cfg.lam.toFixed(1)}</td>
+      <td>${h.cfg.cap}</td>
+      <td>${h.cfg.c}</td>
+      <td>${h.cfg.K}</td>
+      <td>${h.cfg.disc}</td>
+      <td>${h.cfg.seed}</td>
+      <td>${h.L.toFixed(2)}</td>
+      <td>${h.Lq.toFixed(2)}</td>
+      <td>${h.W.toFixed(2)}</td>
+      <td>${h.Wq.toFixed(2)}</td>
+      <td>${h.rho.toFixed(2)}</td>
+      <td>${h.dropPct.toFixed(2)}</td>
+      <td><strong>${h.slaGlobalPct.toFixed(1)}</strong></td>
+    </tr>
+  `).join('') || '<tr><td colspan="15" style="text-align:center;color:var(--muted);">Aún no hay corridas registradas.</td></tr>';
+}
+
+function ci95(vals) {
+  const n = vals.length;
+  const m = vals.reduce((a, b) => a + b, 0) / n;
+  const v = vals.reduce((a, b) => a + (b - m) ** 2, 0) / (n - 1);
+  const h = T_CRIT_95 * Math.sqrt(v / n);
+  return { m, lo: Math.max(0, m - h), hi: m + h };
+}
+
+function runAllN30() {
+  const N = 30, baseSeed = 42;
+  n30Results = SCENARIOS.map(sc => {
+    const reps = [];
+    for (let i = 0; i < N; i++) {
+      reps.push(runSimulation({ ...sc, tsim: 10000, seed: baseSeed + i, cmin: 0.05, cmax: 0.15 }, false));
+    }
+    return {
+      sc, N,
+      L: ci95(reps.map(r => r.L)),
+      Lq: ci95(reps.map(r => r.Lq)),
+      W: ci95(reps.map(r => r.W)),
+      WqR: ci95(reps.map(r => r.WqRapida)),
+      rho: ci95(reps.map(r => r.rho)),
+      drop: ci95(reps.map(r => r.dropPct)),
+      slaR: ci95(reps.map(r => r.slaRapidaPct)),
+      slaG: ci95(reps.map(r => r.slaGlobalPct)),
+    };
+  });
+  renderN30();
+}
+
+function fmtCI(obj, dec = 2) {
+  return `<strong>${obj.m.toFixed(dec)}</strong><span class="ci-sub">[${obj.lo.toFixed(dec)}; ${obj.hi.toFixed(dec)}]</span>`;
+}
+
+function drawHBarChart(canvasId, rows, getter, maxVal, unit, colorBase) {
+  const cv = document.getElementById(canvasId);
+  const { ctx, w, h } = setupCanvas(cv);
+  ctx.clearRect(0, 0, w, h);
+  const pL = 165, pR = 46, pT = 14, pB = 26;
+  const pw = w - pL - pR, ph = h - pT - pB;
+  const rowH = ph / rows.length;
+
+  for (let i = 0; i <= 4; i++) {
+    const val = (maxVal * i) / 4;
+    const xv = pL + (val / maxVal) * pw;
+    ctx.strokeStyle = '#17293a';
+    ctx.beginPath(); ctx.moveTo(xv, pT); ctx.lineTo(xv, pT + ph); ctx.stroke();
+    ctx.fillStyle = '#7f97ab'; ctx.font = '10px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(Math.round(val), xv, h - 8);
+  }
+
+  rows.forEach((row, i) => {
+    const stat = getter(row);
+    const y = pT + i * rowH + 4;
+    const bh = Math.max(12, rowH - 10);
+    const bw = Math.min(pw, (stat.m / maxVal) * pw);
+
+    ctx.fillStyle = '#cbd5e1'; ctx.font = '11px sans-serif'; ctx.textAlign = 'right';
+    ctx.fillText(row.sc.nombre, pL - 8, y + bh / 2 + 4);
+
+    ctx.fillStyle = i === 0 ? '#10b981' : colorBase;
+    ctx.fillRect(pL, y, Math.max(2, bw), bh);
+
+    // CI whiskers
+    const xLo = pL + Math.min(pw, (stat.lo / maxVal) * pw);
+    const xHi = pL + Math.min(pw, (stat.hi / maxVal) * pw);
+    const ym = y + bh / 2;
+    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(xLo, ym); ctx.lineTo(xHi, ym);
+    ctx.moveTo(xLo, ym - 4); ctx.lineTo(xLo, ym + 4);
+    ctx.moveTo(xHi, ym - 4); ctx.lineTo(xHi, ym + 4);
+    ctx.stroke();
+
+    ctx.fillStyle = '#f8fafc'; ctx.font = '11px sans-serif'; ctx.textAlign = 'left';
+    ctx.fillText(`${stat.m.toFixed(unit === '%' ? 1 : 2)}`, Math.max(pL + bw, xHi) + 6, ym + 4);
+  });
+}
+
+function renderN30() {
+  if (!n30Results) return;
+  document.getElementById('tbody-n30').innerHTML = n30Results.map(r => `
+    <tr>
+      <td><strong>${r.sc.nombre}</strong></td>
+      <td>${r.N}</td>
+      <td>${r.sc.lam.toFixed(1)}</td>
+      <td>${r.sc.K}</td>
+      <td>42+i</td>
+      <td>${fmtCI(r.L, 2)}</td>
+      <td>${fmtCI(r.Lq, 2)}</td>
+      <td>${fmtCI(r.W, 2)}</td>
+      <td>${fmtCI(r.WqR, 2)}</td>
+      <td>${fmtCI(r.rho, 2)}</td>
+      <td>${fmtCI(r.drop, 2)}</td>
+      <td>${fmtCI(r.slaR, 1)}</td>
+      <td>${fmtCI(r.slaG, 1)}</td>
+    </tr>
+  `).join('');
+
+  drawHBarChart('cv-bar-sla', n30Results, r => r.slaR, 100, '%', '#3b82f6');
+  const maxWq = Math.ceil(Math.max(...n30Results.map(r => r.WqR.hi)) * 1.12);
+  drawHBarChart('cv-bar-wq', n30Results, r => r.WqR, Math.max(20, maxWq), 's', '#3b82f6');
+}
+
+// ============================================================================
+// EXPORTACIÓN CSV
+// ============================================================================
+function downloadCSV(filename, headers, rows) {
+  const csv = [headers.join(','), ...rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(','))].join('\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  a.click();
+}
+
+// ============================================================================
+// INICIALIZACIÓN Y EVENTOS
+// ============================================================================
+document.querySelectorAll('.tab-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.tab-panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    const tab = btn.dataset.tab;
+    document.getElementById(`tab-${tab}`).classList.add('active');
+    if (tab === 'vivo') renderLive();
+    if (tab === 'resultados') renderResults();
+    if (tab === 'comparacion') {
+      renderHistory();
+      if (!n30Results) runAllN30(); else renderN30();
+    }
+  });
+});
+
+// Build scenario buttons
+const scBar = document.getElementById('scenario-buttons');
+SCENARIOS.forEach((sc, idx) => {
+  const b = document.createElement('button');
+  b.className = 'sc-btn';
+  b.textContent = sc.nombre;
+  b.addEventListener('click', () => loadScenario(idx));
+  scBar.appendChild(b);
+});
+
+['in-lam', 'in-k', 'in-cap', 'in-c', 'in-disc', 'in-err', 'in-cmin', 'in-cmax'].forEach(id => {
+  document.getElementById(id).addEventListener('input', updateTopology);
+});
+
+function executeCurrent() {
+  const cfg = getCfgFromUI();
+  lastRun = runSimulation(cfg, true);
+  runHistory.push(lastRun);
+  liveTime = Math.min(1500, cfg.tsim * 0.15);
+  document.getElementById('run-status').textContent =
+    `Simulación completada: ${lastRun.totComp} partidas emparejadas, Lq = ${lastRun.Lq.toFixed(2)}, Wq Rápida = ${lastRun.WqRapida.toFixed(2)} s, SLA Global = ${lastRun.slaGlobalPct.toFixed(1)}%.`;
+  renderLive();
+  renderResults();
+  renderHistory();
+}
+
+document.getElementById('btn-run').addEventListener('click', () => {
+  executeCurrent();
+  document.querySelector('.tab-btn[data-tab="resultados"]').click();
+});
+
+document.getElementById('btn-play').addEventListener('click', () => {
+  livePlaying = !livePlaying;
+  document.getElementById('btn-play').textContent = livePlaying ? '⏸ Pausar' : '▶ Reproducir';
+  if (livePlaying) {
+    if (liveTime >= lastRun.cfg.tsim) liveTime = 0;
+    lastFrameTs = null;
+    liveAnimId = requestAnimationFrame(tickLive);
+  } else if (liveAnimId) {
+    cancelAnimationFrame(liveAnimId);
+  }
+});
+
+document.getElementById('live-slider').addEventListener('input', e => {
+  liveTime = parseFloat(e.target.value);
+  renderLive();
+});
+document.getElementById('live-window').addEventListener('change', renderLive);
+
+// Gantt hover & click
+const cvGantt = document.getElementById('cv-gantt');
+const tip = document.getElementById('tooltip');
+cvGantt.addEventListener('mousemove', e => {
+  const rect = cvGantt.getBoundingClientRect();
+  const mx = e.clientX - rect.left, my = e.clientY - rect.top;
+  const hit = ganttHitboxes.find(b => mx >= b.x1 && mx <= b.x2 && my >= b.y1 && my <= b.y2);
+  if (hit) {
+    const s = hit.seg;
+    tip.style.display = 'block';
+    tip.style.left = (e.clientX + 12) + 'px';
+    tip.style.top = (e.clientY + 12) + 'px';
+    tip.innerHTML = `<strong>Ticket #${s.id} (${s.mode.toUpperCase()})</strong><br/>Carga: ${s.wu.toFixed(0)} WU<br/>Inicio: ${s.start.toFixed(2)} s · Fin: ${s.end.toFixed(2)} s<br/>Espera Wq: ${s.wq.toFixed(2)} s<br/>Estado: ${s.dodge ? '<span style="color:#f87171">Dodge / Ready-Check fallido</span>' : '<span style="color:#34d399">Emparejado OK</span>'}`;
+  } else {
+    tip.style.display = 'none';
+  }
+});
+cvGantt.addEventListener('mouseleave', () => { tip.style.display = 'none'; });
+cvGantt.addEventListener('click', e => {
+  if (!lastRun) return;
+  const rect = cvGantt.getBoundingClientRect();
+  const mx = e.clientX - rect.left;
+  const padL = 62, padR = 16;
+  const plotW = rect.width - padL - padR;
+  const win = parseFloat(document.getElementById('live-window').value) || 500;
+  let tStart = Math.max(0, liveTime - win * 0.65);
+  let tEnd = tStart + win;
+  if (tEnd > lastRun.cfg.tsim) { tEnd = lastRun.cfg.tsim; tStart = Math.max(0, tEnd - win); }
+  const frac = Math.max(0, Math.min(1, (mx - padL) / plotW));
+  liveTime = tStart + frac * (tEnd - tStart);
+  renderLive();
+});
+
+document.getElementById('btn-run-n30').addEventListener('click', runAllN30);
+document.getElementById('btn-clear-hist').addEventListener('click', () => { runHistory = []; renderHistory(); });
+document.getElementById('btn-csv-tickets').addEventListener('click', () => {
+  if (!lastRun?.trace) return;
+  downloadCSV('tickets_matchmaking.csv',
+    ['id','modo','t_arribo_s','t_fin_s','carga_wu','wq_s','w_s','sla_ok','reintentos'],
+    lastRun.trace.completedLog.map(x => [x.id, x.mode, x.tArr.toFixed(3), x.tEnd.toFixed(3), x.wu.toFixed(1), x.wq.toFixed(3), x.w.toFixed(3), x.slaOk, x.intentos])
+  );
+});
+document.getElementById('btn-csv-hist').addEventListener('click', () => {
+  downloadCSV('historial_corridas_matchmaking.csv',
+    ['escenario','lam_tkt_min','motor_wu_s','c','K','disciplina','semilla','L','Lq','W_s','Wq_s','rho','drop_pct','sla_global_pct'],
+    runHistory.map(h => [h.cfg.scenarioName, h.cfg.lam, h.cfg.cap, h.cfg.c, h.cfg.K, h.cfg.disc, h.cfg.seed, h.L.toFixed(2), h.Lq.toFixed(2), h.W.toFixed(2), h.Wq.toFixed(2), h.rho.toFixed(2), h.dropPct.toFixed(2), h.slaGlobalPct.toFixed(1)])
+  );
+});
+document.getElementById('btn-csv-n30').addEventListener('click', () => {
+  if (!n30Results) return;
+  downloadCSV('comparativa_N30_matchmaking.csv',
+    ['escenario','N','lam','K','L','Lq','W_s','Wq_Rapida_s','rho','drop_pct','SLA_Rapida_pct','SLA_Global_pct'],
+    n30Results.map(r => [r.sc.nombre, r.N, r.sc.lam, r.sc.K, r.L.m.toFixed(2), r.Lq.m.toFixed(2), r.W.m.toFixed(2), r.WqR.m.toFixed(2), r.rho.m.toFixed(2), r.drop.m.toFixed(2), r.slaR.m.toFixed(1), r.slaG.m.toFixed(1)])
+  );
+});
+
+window.addEventListener('resize', () => {
+  if (document.getElementById('tab-vivo').classList.contains('active')) renderLive();
+  if (document.getElementById('tab-resultados').classList.contains('active')) renderResults();
+  if (document.getElementById('tab-comparacion').classList.contains('active')) renderN30();
+});
+
+// Boot
+loadScenario(0);
+executeCurrent();
+</script>
+</body>
+</html>
